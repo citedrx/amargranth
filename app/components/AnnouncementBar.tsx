@@ -8,7 +8,7 @@ import {Link} from 'react-router';
  * server-side (see root.tsx's promoActive) off the real
  * custom.sitewide_promo_end_date Shop metafield — it silently stops
  * appearing after the real end date with no further code changes needed.
- * Currently showing the real DIWALI10 discount (10% off, ends 30 Nov 2026,
+ * Currently showing the real NY2027 discount (10% off, ends 15 Jan 2027,
  * confirmed via the Admin API) — update the copy below and the
  * sitewide_promo_end_date metafield together when the next promotion
  * replaces this one.
@@ -63,7 +63,7 @@ export function AnnouncementBar({
           to="/collections/all"
           className="text-micro sm:text-small font-semibold text-white no-underline hover:no-underline hover:text-white/90 transition-colors"
         >
-          🪔 Diwali Sale on all Books — use code DIWALI10 for 10% off. Sale
+          🎉 New Year Sale on all Books — use code NY2027 for 10% off. Sale
           ends{' '}
           <span className="font-extrabold underline decoration-2 underline-offset-2">
             {formattedDate}

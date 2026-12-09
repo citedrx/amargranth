@@ -41,7 +41,7 @@ export function PageLayout({
     <Aside.Provider>
       <CartAside cart={cart} />
       <MobileMenuAside header={header} publicStoreDomain={publicStoreDomain} />
-      <ExitIntentBanner cart={cart} />
+      <ExitIntentBanner cart={cart} promoActive={promoActive} />
       <div className="min-h-screen flex flex-col">
         {/* AnnouncementBar + Header share one sticky wrapper so they scroll
             together as a single unit — Header itself is no longer sticky on

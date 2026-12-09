@@ -20,18 +20,22 @@
  *   on markCheckoutStarted() being called at those two click sites
  *   (CartSummary.tsx, ProductForm.tsx) — see below.
  *
- * All three show the same content — the real DIWALI10 discount code — since
+ * All three show the same content — the real NY2027 discount code — since
  * ASM asked to stop showing the Amazon Cash-on-Delivery fallback that
  * abandonedCheckout used to show (a separate marketplace loses the sale
  * to this store entirely; the discount aims to close it here instead).
+ *
+ * These trigger flags only control WHICH visitor behavior can show the
+ * banner — whether the banner can show AT ALL (i.e. whether the current
+ * promo is still genuinely live) is a separate, automatic gate: see
+ * ExitIntentBanner.tsx's `promoActive` prop.
  */
 export const exitBannerConfig = {
   triggers: {
-    // DIWALI10 (real, ends 30 Nov 2026) replaced EXTRA10 for the Diwali
-    // 2026 season, and ASM asked to turn exitIntent back on for it
-    // (Oct 2026) — it had been off since EXTRA10 was paused. abandonedCart
-    // stays off; abandonedCheckout was already on and picks up the same
-    // new DIWALI10 content automatically.
+    // NY2027 (real, ends 15 Jan 2027) replaced DIWALI10 (naturally expired
+    // 30 Nov 2026) for the New Year 2027 season. exitIntent/abandonedCart/
+    // abandonedCheckout are unchanged from the Diwali season — only the
+    // underlying discount and copy changed in ExitIntentBanner.tsx.
     exitIntent: true,
     abandonedCart: false,
     abandonedCheckout: true,

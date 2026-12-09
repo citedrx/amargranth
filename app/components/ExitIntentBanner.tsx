@@ -10,15 +10,29 @@ import {
 } from '~/lib/exitBannerConfig';
 
 /**
- * Exit-intent offer banner. Single content: the real, live DIWALI10 (10%
- * off, ends 30 Nov 2026 — confirmed via the Admin API) Shopify discount
+ * Exit-intent offer banner. Single content: the real, live NY2027 (10%
+ * off, ends 15 Jan 2027 — confirmed via the Admin API) Shopify discount
  * code, shown for any enabled trigger — plain exit intent, an abandoned
  * cart, or an abandoned checkout (visitor started Shopify's hosted
- * checkout and came back without completing it). DIWALI10 replaced the
- * earlier EXTRA10 code (paused by ASM) for the Diwali 2026 season — unlike
- * EXTRA10, DIWALI10 has a real expiry, so the body copy can finally state
- * an honest deadline instead of the vague "limited time" wording EXTRA10
- * was stuck with (it never had a real one).
+ * checkout and came back without completing it). NY2027 replaced the
+ * earlier DIWALI10 code (naturally expired, Diwali 2026 season) for the
+ * New Year 2027 season.
+ *
+ * Real bug found and fixed when swapping DIWALI10 -> NY2027 (Dec 2026):
+ * this component had NO expiry awareness at all — only the sticky
+ * AnnouncementBar was date-gated off the real custom.sitewide_promo_end_date
+ * Shop metafield. DIWALI10 expired 30 Nov 2026 but this popup kept showing
+ * it for over a week with no code change, since exitBannerConfig.ts's
+ * trigger flags have no concept of a real-world deadline. Fixed by gating
+ * this component on the same `promoActive` boolean PageLayout.tsx already
+ * computes server-side for the AnnouncementBar (root.tsx's promoActive,
+ * from the same Shop metafield) — this popup now silently stops appearing
+ * the moment the real promo end date passes, the same way the sticky bar
+ * already did, with no manual follow-up needed next time a promo ends.
+ * The discount CODE and bespoke seasonal copy below still need a manual
+ * edit per season (deliberately kept bespoke, not metafield-driven, so the
+ * festive flavor stays real copy rather than generic interpolation) — only
+ * the "is this still live at all" gate is now automatic.
  *
  * Desktop uses the standard mouseleave-toward-top-of-viewport signal.
  * Mobile has no cursor, so it uses the two signals real exit-intent tools
@@ -35,8 +49,8 @@ import {
  */
 
 const STORAGE_KEY = 'ag_exit_banner_last_shown_at';
-const DISCOUNT_CODE = 'DIWALI10';
-const DISCOUNT_END_DATE_LABEL = '30 Nov 2026';
+const DISCOUNT_CODE = 'NY2027';
+const DISCOUNT_END_DATE_LABEL = '15 Jan 2027';
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 const ARM_DELAY_MS = 8000;
 const MIN_SCROLL_DEPTH_PX = 150;
@@ -66,11 +80,18 @@ function markShown() {
 
 export function ExitIntentBanner({
   cart,
+  promoActive,
 }: {
   cart: Promise<CartApiQueryFragment | null>;
+  /** Same server-computed flag PageLayout.tsx passes to AnnouncementBar
+   * (root.tsx's promoActive, off the real Shop promo end-date metafield) —
+   * this popup never shows at all once the real promo has expired,
+   * regardless of the trigger flags below. */
+  promoActive: boolean;
 }) {
   const {exitIntent, abandonedCart, abandonedCheckout} =
     exitBannerConfig.triggers;
+  if (!promoActive) return null;
   if (!exitIntent && !abandonedCart && !abandonedCheckout) return null;
 
   return (
@@ -253,13 +274,13 @@ function ExitIntentBannerInner({
         </button>
         <div className="relative p-6 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
           <p className="text-micro font-semibold uppercase tracking-wide text-badge-sale mb-2">
-            A Diwali gift from us to you 🪔
+            A New Year gift from us to you 🎉
           </p>
           <h3 id={headingId} className="text-ink mb-2">
-            Get 10% off this Diwali
+            Get 10% off this New Year
           </h3>
           <p className="text-ink-soft text-body mb-4">
-            Use code DIWALI10 at checkout — valid through {DISCOUNT_END_DATE_LABEL}
+            Use code NY2027 at checkout — valid through {DISCOUNT_END_DATE_LABEL}
           </p>
           <div className="flex items-center justify-between gap-3 border-2 border-dashed border-border rounded-pill px-4 py-3 mb-4 bg-tint-sand">
             <span className="font-heading text-h2 font-bold lining-nums tracking-[0.06em] text-badge-sale">
