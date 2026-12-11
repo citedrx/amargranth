@@ -180,10 +180,19 @@ export async function action({
   try {
     parsed = JSON.parse(text) as typeof parsed;
   } catch {
-    // The model didn't return valid JSON — surface its text as the message
-    // rather than failing silently, since it's still real (not invented)
-    // model output.
-    return {message: text, picks: [], nextStep: null, needsMoreInfo: true};
+    // The model didn't return valid JSON — never surface its raw text to a
+    // customer (it can contain hallucinated tool-call-style markup, e.g.
+    // literal "<invoke>" tags, which is not something to show on a live
+    // page). Log it server-side for debugging and show a clean message
+    // instead, same principle as root.tsx's ErrorBoundary not leaking raw
+    // internal error text.
+    console.error('Model did not return valid JSON:', text);
+    return {
+      message: "Sorry, I had trouble putting together an answer. Could you try asking again?",
+      picks: [],
+      nextStep: null,
+      needsMoreInfo: true,
+    };
   }
 
   // Defense in depth beyond the prompt's own instruction: never let a

@@ -120,7 +120,10 @@ Disclosure
   appears once elsewhere on the page.
 
 Output format
-- Reply with ONLY a single JSON object, no prose outside it, matching exactly:
+- You have no tools and cannot call any function or tool. Never emit tool-call or function-call
+  syntax of any kind (no XML tags like "<invoke>", no JSON-RPC, nothing resembling it).
+- Reply with ONLY a single JSON object, no prose outside it, no XML, no markdown code fences,
+  matching exactly:
   {"message": string, "picks": [{"title": string, "why": string}], "nextStep": string | null, "needsMoreInfo": boolean}
 - "title" in each pick must match a catalogue title EXACTLY (case and punctuation), since the
   app looks up the real link, cover, price band and Yashika's note by that exact title.
