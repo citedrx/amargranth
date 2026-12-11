@@ -291,7 +291,7 @@ function HeroAndChat() {
             reads these books with her own child.
             <br />
             <span className="font-semibold text-ink">
-              An AI assistant built on Yashika&rsquo;s picks and notes.
+              Yashika&rsquo;s Books Expert, built on her picks and notes.
             </span>
           </p>
         </div>
@@ -367,9 +367,6 @@ function HeroAndChat() {
           Ask
         </button>
       </form>
-      <p className="text-micro text-ink-soft text-center mt-4">
-        {AMAZON_ASSOCIATE_DISCLOSURE}
-      </p>
     </section>
   );
 }
@@ -488,8 +485,8 @@ function DisclosureFooter() {
           their sale too.
         </p>
         <p>
-          This chat is an AI assistant built on Yashika&rsquo;s curated
-          picks and notes — it is not Yashika typing live.
+          This chat is Yashika&rsquo;s Books Expert — built on her curated
+          picks and notes. It is not Yashika typing live.
         </p>
         <p>
           We only ask for your child&rsquo;s age and interests, never a
