@@ -266,6 +266,12 @@ function HeroAndChat() {
     setMessages((prev) => [...prev, {id: nextMessageId(), role: 'assistant', content: response.message}]);
   }, [fetcher.data]);
 
+  function resetChat() {
+    setMessages([]);
+    setInput('');
+    setLatestAnswer(null);
+  }
+
   function sendMessage(text: string) {
     if (!text.trim()) return;
     const nextMessages: DisplayMessage[] = [
@@ -321,6 +327,18 @@ function HeroAndChat() {
               {chip}
             </button>
           ))}
+        </div>
+      ) : null}
+
+      {hasStarted ? (
+        <div className="flex justify-end mb-2">
+          <button
+            type="button"
+            onClick={resetChat}
+            className="min-h-11 inline-flex items-center px-2 text-small font-semibold text-ink-soft hover:text-accent transition-colors"
+          >
+            Start over
+          </button>
         </div>
       ) : null}
 
