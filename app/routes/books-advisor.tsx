@@ -4,6 +4,7 @@ import type {Route} from './+types/books-advisor';
 import {canonicalLink, socialMetaTags} from '~/lib/seo';
 import {USE_CASE_CHIPS} from '~/lib/booksAdvisor';
 import {BOOKS, SYSTEM_PROMPT, linkForBook} from '~/lib/booksAdvisor.server';
+import yashikaPhoto from '~/assets/yashika-photo.jpeg';
 
 /**
  * Shortlist computation reads the full ~300-title catalogue, so it has to
@@ -283,9 +284,11 @@ function HeroAndChat() {
           Tell me what your child needs, and I&rsquo;ll find the right book
         </h1>
         <div className="flex items-center justify-center gap-3 text-left max-w-md mx-auto">
-          <div className="w-14 h-14 rounded-pill bg-tint-sand shrink-0 flex items-center justify-center text-ink-soft text-small font-semibold">
-            Y
-          </div>
+          <img
+            src={yashikaPhoto}
+            alt="Yashika"
+            className="w-14 h-14 rounded-pill shrink-0 object-cover object-[center_70%]"
+          />
           <p className="text-ink-soft text-small leading-relaxed">
             Curated by Yashika, a children&rsquo;s book author and parent who
             reads these books with her own child.
