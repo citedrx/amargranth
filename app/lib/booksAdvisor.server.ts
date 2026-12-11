@@ -1,4 +1,4 @@
-import catalogueData from '~/data/books-advisor-catalogue.json';
+import fallbackCatalogueData from '~/data/books-advisor-catalogue.json';
 import type {BookRecord} from '~/lib/booksAdvisor';
 
 /**
@@ -10,34 +10,212 @@ import type {BookRecord} from '~/lib/booksAdvisor';
  * catalogue (BOOKS) imported directly by a client-rendered component,
  * which pulled the whole ~220KB catalogue JSON into the page's JS
  * bundle for data nobody on the client ever needed — confirmed by
- * inspecting the built chunk size, not assumed. Every consumer of BOOKS
- * now lives in this route's loader/action (server-only), and anything
- * the client actually renders gets only the small, already-resolved
- * data those functions compute and return.
+ * inspecting the built chunk size, not assumed. Every consumer of the
+ * catalogue now lives in this route's loader/action (server-only), and
+ * anything the client actually renders gets only the small,
+ * already-resolved data those functions compute and return.
  *
- * The catalogue itself is a static JSON export of the real 303-title
- * sheet (see PROJECT_CONTEXT.md). Seven new columns (useCases, themes,
+ * Live data source, as of Dec 2026 (ASM asked for an easier way to
+ * update links and add books than a code change + redeploy): the real
+ * 303+ title catalogue now lives in a Google Sheet ASM can edit directly
+ * — "Yashika's Bookshelf — Book Catalogue",
+ * https://docs.google.com/spreadsheets/d/1iLGvYqxPOR-dBB_PsciT34iSRW6dwwY2BFaaPsokljw/edit
+ * — shared as "Anyone with the link can view" (it only holds book
+ * titles/ASINs/tags, nothing sensitive) so the storefront can read it
+ * with a plain fetch, no credentials. getBooks() fetches the sheet's
+ * public CSV-export URL at request time, parses it by header name (so
+ * reordering/adding columns in the sheet doesn't break anything), and
+ * caches the result in memory for CACHE_TTL_MS so a single Oxygen
+ * worker isn't re-fetching Google on every chat message. If the fetch
+ * fails, the response is malformed, or it comes back with zero valid
+ * rows, this logs the error and falls back to the last good cache, or
+ * failing that, the bundled JSON snapshot below (a frozen copy of the
+ * catalogue from before the sheet migration) — a Sheets hiccup should
+ * degrade the feature, never take the whole chat down.
+ *
+ * Seven columns beyond the original handoff sheet (useCases, themes,
  * readingMode, language, contentNotes, yashikaPick, yashikaNote) were
  * added per the agent design doc's "Catalogue changes needed" section —
  * the first four are rule-based pre-fills from the existing real columns
  * (genre/age/occasion text), exactly as the doc specifies ("Claude
- * pre-fills, Yashika reviews"). contentNotes is deliberately left null
+ * pre-fills, Yashika reviews"). contentNotes is deliberately left blank
  * for every row: drafting a specific content warning ("scary scenes",
  * "mild language") for a book with no real knowledge of its actual
  * content would be fabricating a safety claim, not a categorization
  * guess — left for Yashika, who has actually read these, to fill for
- * real. yashikaPick/yashikaNote are null until she fills them.
+ * real. yashikaPick/yashikaNote are blank until she fills them in.
+ *
+ * This sandbox's network egress blocks docs.google.com, so the CSV
+ * fetch itself could not be verified end-to-end from here (same
+ * limitation as every Shopify host — see PROJECT_CONTEXT.md). Oxygen
+ * has unrestricted outbound access, so this should work once deployed,
+ * but ASM should confirm after deploy that editing the sheet and
+ * reloading the chat picks up a change within a few minutes.
  */
 
-type Catalogue = {
-  associateTag: string;
-  books: BookRecord[];
-};
+/** Amazon Associates tag — a one-time account-level setting, not per-book
+ * data, so it stays a code constant rather than a sheet column. */
+export const ASSOCIATE_TAG = 'amargranth202-21';
 
-const catalogue = catalogueData as Catalogue;
+const CATALOGUE_SHEET_ID = '1iLGvYqxPOR-dBB_PsciT34iSRW6dwwY2BFaaPsokljw';
+const CATALOGUE_CSV_URL = `https://docs.google.com/spreadsheets/d/${CATALOGUE_SHEET_ID}/export?format=csv&gid=0`;
+const CACHE_TTL_MS = 5 * 60 * 1000;
 
-export const ASSOCIATE_TAG = catalogue.associateTag;
-export const BOOKS: BookRecord[] = catalogue.books;
+const FALLBACK_BOOKS = (fallbackCatalogueData as {books: BookRecord[]}).books;
+
+let cache: {books: BookRecord[]; fetchedAt: number} | null = null;
+
+/** Minimal RFC4180 CSV parser (quoted fields, embedded commas/quotes/
+ * newlines, "" as an escaped quote) — exactly what Google's own CSV
+ * export produces. No external dependency needed for this. */
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = '';
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inQuotes) {
+      if (c === '"') {
+        if (text[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += c;
+      }
+      continue;
+    }
+    if (c === '"') {
+      inQuotes = true;
+    } else if (c === ',') {
+      row.push(field);
+      field = '';
+    } else if (c === '\r') {
+      // ignore — \n (handled below) ends the row
+    } else if (c === '\n') {
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = '';
+    } else {
+      field += c;
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
+}
+
+/** Maps parsed CSV rows to BookRecord by header name (not position), so
+ * ASM reordering or adding columns in the sheet doesn't break this. Skips
+ * any row with a blank title rather than crashing on one bad row. */
+function rowsToBooks(rows: string[][]): BookRecord[] {
+  if (rows.length < 2) return [];
+  const header = rows[0].map((h) => h.trim());
+  const idx = (name: string) => header.indexOf(name);
+  const col = {
+    title: idx('title'),
+    author: idx('author'),
+    asin: idx('asin'),
+    ageGroup: idx('ageGroup'),
+    genre: idx('genre'),
+    ownBook: idx('ownBook'),
+    conversionTier: idx('conversionTier'),
+    priceBand: idx('priceBand'),
+    useCases: idx('useCases'),
+    themes: idx('themes'),
+    readingMode: idx('readingMode'),
+    language: idx('language'),
+    origin: idx('origin'),
+    whyItConverts: idx('whyItConverts'),
+    bestOccasion: idx('bestOccasion'),
+    amarGranthTieIn: idx('amarGranthTieIn'),
+    publisher: idx('publisher'),
+    contentNotes: idx('contentNotes'),
+    yashikaPick: idx('yashikaPick'),
+    yashikaNote: idx('yashikaNote'),
+  };
+  if (col.title === -1) return [];
+
+  const str = (r: string[], i: number): string | null => {
+    if (i === -1) return null;
+    const v = (r[i] ?? '').trim();
+    return v === '' ? null : v;
+  };
+  const bool = (r: string[], i: number): boolean => {
+    const v = (r[i] ?? '').trim().toLowerCase();
+    return v === 'true' || v === 'yes' || v === '1';
+  };
+  const list = (r: string[], i: number): string[] =>
+    (r[i] ?? '')
+      .split(';')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+  const books: BookRecord[] = [];
+  for (let r = 1; r < rows.length; r++) {
+    const row = rows[r];
+    const title = str(row, col.title);
+    if (!title) continue;
+    books.push({
+      title,
+      author: str(row, col.author),
+      ageGroup: str(row, col.ageGroup),
+      genre: str(row, col.genre),
+      conversionTier: str(row, col.conversionTier),
+      priceBand: str(row, col.priceBand),
+      whyItConverts: str(row, col.whyItConverts),
+      bestOccasion: str(row, col.bestOccasion),
+      amarGranthTieIn: str(row, col.amarGranthTieIn),
+      ownBook: bool(row, col.ownBook),
+      publisher: str(row, col.publisher),
+      asin: str(row, col.asin),
+      origin: str(row, col.origin),
+      useCases: list(row, col.useCases),
+      themes: list(row, col.themes),
+      readingMode: str(row, col.readingMode),
+      language: str(row, col.language),
+      contentNotes: str(row, col.contentNotes),
+      yashikaPick: bool(row, col.yashikaPick),
+      yashikaNote: str(row, col.yashikaNote),
+    });
+  }
+  return books;
+}
+
+/** The single entry point every consumer of the catalogue should use.
+ * Live sheet data when the fetch succeeds, the last good cache or the
+ * bundled fallback snapshot otherwise — see the file header comment. */
+export async function getBooks(): Promise<BookRecord[]> {
+  const now = Date.now();
+  if (cache && now - cache.fetchedAt < CACHE_TTL_MS) {
+    return cache.books;
+  }
+  try {
+    const res = await fetch(CATALOGUE_CSV_URL);
+    if (!res.ok) {
+      throw new Error(`Sheet fetch failed with status ${res.status}`);
+    }
+    const text = await res.text();
+    const books = rowsToBooks(parseCsv(text));
+    if (books.length === 0) {
+      throw new Error('Sheet fetch returned zero valid rows');
+    }
+    cache = {books, fetchedAt: now};
+    return books;
+  } catch (err) {
+    console.error(
+      'Failed to load the live book catalogue from the Google Sheet, falling back:',
+      err,
+    );
+    return cache ? cache.books : FALLBACK_BOOKS;
+  }
+}
 
 /**
  * The catalogue's 4 "own title" rows map to real Shopify products this

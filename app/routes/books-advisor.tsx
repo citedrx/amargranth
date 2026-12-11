@@ -3,7 +3,7 @@ import {useFetcher, useLoaderData, data} from 'react-router';
 import type {Route} from './+types/books-advisor';
 import {canonicalLink, socialMetaTags} from '~/lib/seo';
 import {USE_CASE_CHIPS} from '~/lib/booksAdvisor';
-import {BOOKS, SYSTEM_PROMPT, linkForBook} from '~/lib/booksAdvisor.server';
+import {getBooks, SYSTEM_PROMPT, linkForBook} from '~/lib/booksAdvisor.server';
 import yashikaPhoto from '~/assets/yashika-photo.jpeg';
 
 /**
@@ -34,8 +34,9 @@ export async function loader(): Promise<{
 }> {
   const tierRank = (t: string | null) =>
     t === 'High' ? 0 : t === 'Own title' ? 1 : 2;
+  const allBooks = await getBooks();
   const shortlists = SHORTLIST_USE_CASES.map((useCase) => {
-    const books = BOOKS.filter((b) => b.useCases.includes(useCase))
+    const books = allBooks.filter((b) => b.useCases.includes(useCase))
       .sort((a, b) => {
         if (a.yashikaPick !== b.yashikaPick) return a.yashikaPick ? -1 : 1;
         return tierRank(a.conversionTier) - tierRank(b.conversionTier);
@@ -122,11 +123,13 @@ export async function action({
     });
   }
 
+  const allBooks = await getBooks();
+
   // Slim projection: the fields the model actually needs to recommend,
   // dropping fields that only matter for the storefront's own rendering
   // (asin/publisher/priceBand are used after the model answers, not by
   // the model itself) to keep the context window reasonable.
-  const catalogueForModel = BOOKS.map((b) => ({
+  const catalogueForModel = allBooks.map((b) => ({
     title: b.title,
     author: b.author,
     ageGroup: b.ageGroup,
@@ -198,7 +201,7 @@ export async function action({
   // Defense in depth beyond the prompt's own instruction: never let a
   // hallucinated title reach the customer. Only titles that exactly match
   // a real catalogue row are kept.
-  const byTitle = new Map(BOOKS.map((b) => [b.title, b]));
+  const byTitle = new Map(allBooks.map((b) => [b.title, b]));
   const picks: ResolvedPick[] = parsed.picks
     .map((p) => {
       const book = byTitle.get(p.title);
