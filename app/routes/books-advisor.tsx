@@ -493,12 +493,28 @@ function YashikaShortlists({
 function AboutYashika() {
   return (
     <section className="px-5 md:px-12 lg:px-16 py-10 max-w-3xl mx-auto border-t border-border">
-      <h2 className="text-ink mb-3">About Yashika &amp; Amar Granth</h2>
-      <p className="text-body text-ink-soft leading-relaxed">
-        Yashika&rsquo;s Bookshelf is curated by Yashika, a children&rsquo;s
-        book author and parent, for Amar Granth — publishers of illustrated
-        storybooks on Indian mythology and heritage for young readers.
-      </p>
+      <h2 className="text-ink mb-6">About Yashika</h2>
+      <div className="card p-6 flex gap-5 items-start">
+        <img
+          src={yashikaPhoto}
+          alt="Yashika, children's book author"
+          className="w-24 sm:w-32 aspect-[3/4] rounded-card object-cover object-[center_65%] shrink-0"
+        />
+        <div className="space-y-3">
+          <p className="text-body text-ink-soft leading-relaxed">
+            Yashika is a children&rsquo;s book author published by Amar
+            Granth, with over{' '}
+            <span className="font-semibold text-ink">10,000 copies</span> of
+            her own books sold to families across India.
+          </p>
+          <p className="text-body text-ink-soft leading-relaxed">
+            She&rsquo;s also a parent first — she reads, buys, and explores
+            books constantly for her own 5-year-old son. That&rsquo;s the
+            lens behind every recommendation here: real picks from someone
+            who lives this search for the right book, not a generic list.
+          </p>
+        </div>
+      </div>
     </section>
   );
 }
@@ -506,24 +522,7 @@ function AboutYashika() {
 function DisclosureFooter() {
   return (
     <section className="px-5 md:px-12 lg:px-16 py-8 max-w-3xl mx-auto border-t border-border">
-      <div className="space-y-2 text-micro text-ink-soft">
-        <p>{AMAZON_ASSOCIATE_DISCLOSURE}</p>
-        <p>
-          Some picks are Yashika&rsquo;s own AmarGranth books, clearly
-          labelled &ldquo;Yashika&rsquo;s own book&rdquo; wherever they
-          appear — this is a material connection: Amar Granth earns from
-          their sale too.
-        </p>
-        <p>
-          This chat is Yashika&rsquo;s Books Expert — built on her curated
-          picks and notes. It is not Yashika typing live.
-        </p>
-        <p>
-          We only ask for your child&rsquo;s age and interests, never a
-          name, school or photo, and we don&rsquo;t store chats tied to a
-          child.
-        </p>
-      </div>
+      <p className="text-micro text-ink-soft">{AMAZON_ASSOCIATE_DISCLOSURE}</p>
     </section>
   );
 }
