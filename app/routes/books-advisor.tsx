@@ -1,0 +1,502 @@
+import {useState, useRef, useEffect, useId} from 'react';
+import {useFetcher, useLoaderData, data} from 'react-router';
+import type {Route} from './+types/books-advisor';
+import {canonicalLink, socialMetaTags} from '~/lib/seo';
+import {USE_CASE_CHIPS} from '~/lib/booksAdvisor';
+import {BOOKS, SYSTEM_PROMPT, linkForBook} from '~/lib/booksAdvisor.server';
+
+/**
+ * Shortlist computation reads the full ~300-title catalogue, so it has to
+ * stay in the loader (server-only) rather than inside a client-rendered
+ * component — the earlier version had YashikaShortlists import BOOKS
+ * directly, which pulled the entire ~220KB catalogue JSON into the
+ * client JS bundle (confirmed via the built chunk size) for data that
+ * only ever needed to render a handful of titles. The loader below
+ * returns just the small, already-filtered shortlist data instead.
+ */
+const SHORTLIST_USE_CASES = [
+  'Gifting',
+  'Learning to read',
+  'Building a reading habit',
+  'Culture and roots',
+] as const;
+
+type ShortlistEntry = {
+  title: string;
+  ageGroup: string | null;
+  url: string;
+  isOwnSitePage: boolean;
+};
+
+export async function loader(): Promise<{
+  shortlists: Array<{useCase: string; books: ShortlistEntry[]}>;
+}> {
+  const tierRank = (t: string | null) =>
+    t === 'High' ? 0 : t === 'Own title' ? 1 : 2;
+  const shortlists = SHORTLIST_USE_CASES.map((useCase) => {
+    const books = BOOKS.filter((b) => b.useCases.includes(useCase))
+      .sort((a, b) => {
+        if (a.yashikaPick !== b.yashikaPick) return a.yashikaPick ? -1 : 1;
+        return tierRank(a.conversionTier) - tierRank(b.conversionTier);
+      })
+      .slice(0, 4)
+      .map((book) => {
+        const {url, isOwnSitePage} = linkForBook(book);
+        return {title: book.title, ageGroup: book.ageGroup, url, isOwnSitePage};
+      });
+    return {useCase, books};
+  }).filter((group) => group.books.length > 0);
+  return {shortlists};
+}
+
+/**
+ * Yashika's Bookshelf — a chat-based book recommendation page, per the
+ * agent design doc (claude.ai/artifact/LbVcy8MNNz9Rd1rj2p1EAS, read in
+ * full before building this — see PROJECT_CONTEXT.md). Page layout
+ * follows the doc's exact top-to-bottom order: Hero, chat with use-case
+ * chips, answer cards, Yashika's shortlists, About, disclosures.
+ *
+ * Children's privacy (doc's explicit rule): the agent asks only age and
+ * interests, never name/school/photo, and chats are never persisted —
+ * conversation state lives in client React state only, for this page
+ * load, and nothing is written server-side beyond the stateless call to
+ * the LLM itself.
+ */
+
+export const meta: Route.MetaFunction = () => {
+  const title = "Yashika's Bookshelf | Amar Granth";
+  const description =
+    "Tell us what your child needs, and get book picks curated by Yashika — a children's book author and parent — from a hand-picked catalogue.";
+  return [
+    {title},
+    {name: 'description', content: description},
+    canonicalLink('/books-advisor'),
+    ...socialMetaTags({title, description, path: '/books-advisor'}),
+  ];
+};
+
+type ChatMessage = {role: 'user' | 'assistant'; content: string};
+type DisplayMessage = ChatMessage & {id: string};
+let messageIdCounter = 0;
+function nextMessageId() {
+  messageIdCounter += 1;
+  return `m${messageIdCounter}`;
+}
+/** Already resolved server-side (title match + real link) — the client
+ * never needs the full BookRecord or any catalogue-dependent helper. */
+type ResolvedPick = {
+  title: string;
+  author: string | null;
+  ownBook: boolean;
+  yashikaNote: string | null;
+  why: string;
+  url: string;
+  isOwnSitePage: boolean;
+};
+type ChatActionResponse = {
+  message: string;
+  picks: ResolvedPick[];
+  nextStep: string | null;
+  needsMoreInfo: boolean;
+};
+type ChatActionError = {error: string};
+
+export async function action({
+  request,
+  context,
+}: Route.ActionArgs): Promise<ChatActionResponse | ReturnType<typeof data>> {
+  const apiKey = context.env.ANTHROPIC_API_KEY;
+  if (!apiKey) {
+    return data(
+      {error: 'The book advisor is not configured yet. Please try again later.'} satisfies ChatActionError,
+      {status: 503},
+    );
+  }
+
+  const body = (await request.json()) as {messages: ChatMessage[]};
+  const messages = body.messages ?? [];
+  if (messages.length === 0) {
+    return data({error: 'No message provided.'} satisfies ChatActionError, {
+      status: 400,
+    });
+  }
+
+  // Slim projection: the fields the model actually needs to recommend,
+  // dropping fields that only matter for the storefront's own rendering
+  // (asin/publisher/priceBand are used after the model answers, not by
+  // the model itself) to keep the context window reasonable.
+  const catalogueForModel = BOOKS.map((b) => ({
+    title: b.title,
+    author: b.author,
+    ageGroup: b.ageGroup,
+    genre: b.genre,
+    conversionTier: b.conversionTier,
+    origin: b.origin,
+    ownBook: b.ownBook,
+    useCases: b.useCases,
+    themes: b.themes,
+    readingMode: b.readingMode,
+    language: b.language,
+    yashikaPick: b.yashikaPick,
+    yashikaNote: b.yashikaNote,
+  }));
+
+  const anthropicResponse = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      'x-api-key': apiKey,
+      'anthropic-version': '2023-06-01',
+    },
+    body: JSON.stringify({
+      model: 'claude-sonnet-5-5',
+      max_tokens: 1536,
+      system: `${SYSTEM_PROMPT}\n\nCATALOGUE (JSON array, ${catalogueForModel.length} books):\n${JSON.stringify(catalogueForModel)}`,
+      messages: messages.map((m) => ({role: m.role, content: m.content})),
+    }),
+  });
+
+  if (!anthropicResponse.ok) {
+    const errText = await anthropicResponse.text();
+    console.error('Anthropic API error:', anthropicResponse.status, errText);
+    return data(
+      {error: "Something went wrong finding picks for you. Please try again."} satisfies ChatActionError,
+      {status: 502},
+    );
+  }
+
+  const result = (await anthropicResponse.json()) as {
+    content: Array<{type: string; text?: string}>;
+  };
+  const text = result.content.find((c) => c.type === 'text')?.text ?? '';
+
+  let parsed: {
+    message: string;
+    picks: Array<{title: string; why: string}>;
+    nextStep: string | null;
+    needsMoreInfo: boolean;
+  };
+  try {
+    parsed = JSON.parse(text) as typeof parsed;
+  } catch {
+    // The model didn't return valid JSON — surface its text as the message
+    // rather than failing silently, since it's still real (not invented)
+    // model output.
+    return {message: text, picks: [], nextStep: null, needsMoreInfo: true};
+  }
+
+  // Defense in depth beyond the prompt's own instruction: never let a
+  // hallucinated title reach the customer. Only titles that exactly match
+  // a real catalogue row are kept.
+  const byTitle = new Map(BOOKS.map((b) => [b.title, b]));
+  const picks: ResolvedPick[] = parsed.picks
+    .map((p) => {
+      const book = byTitle.get(p.title);
+      if (!book) {
+        console.warn('Model returned a title not in the catalogue:', p.title);
+        return null;
+      }
+      const {url, isOwnSitePage} = linkForBook(book);
+      return {
+        title: book.title,
+        author: book.author,
+        ownBook: book.ownBook,
+        yashikaNote: book.yashikaNote,
+        why: p.why,
+        url,
+        isOwnSitePage,
+      };
+    })
+    .filter((p): p is ResolvedPick => p !== null);
+
+  return {
+    message: parsed.message,
+    picks,
+    nextStep: parsed.nextStep,
+    needsMoreInfo: parsed.needsMoreInfo,
+  };
+}
+
+const AMAZON_ASSOCIATE_DISCLOSURE =
+  'As an Amazon Associate, AmarGranth earns from qualifying purchases.';
+
+export default function BooksAdvisor() {
+  const {shortlists} = useLoaderData<typeof loader>();
+  return (
+    <div className="bg-base">
+      <HeroAndChat />
+      <YashikaShortlists shortlists={shortlists} />
+      <AboutYashika />
+      <DisclosureFooter />
+    </div>
+  );
+}
+
+function HeroAndChat() {
+  const fetcher = useFetcher<ChatActionResponse | ChatActionError>();
+  const [messages, setMessages] = useState<DisplayMessage[]>([]);
+  const [input, setInput] = useState('');
+  const [latestAnswer, setLatestAnswer] = useState<ChatActionResponse | null>(null);
+  const headingId = useId();
+  const endRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({behavior: 'smooth'});
+  }, [messages, latestAnswer]);
+
+  useEffect(() => {
+    if (!fetcher.data) return;
+    if ('error' in fetcher.data) {
+      const errorMessage = fetcher.data.error;
+      setMessages((prev) => [...prev, {id: nextMessageId(), role: 'assistant', content: errorMessage}]);
+      return;
+    }
+    const response = fetcher.data;
+    setLatestAnswer(response);
+    setMessages((prev) => [...prev, {id: nextMessageId(), role: 'assistant', content: response.message}]);
+  }, [fetcher.data]);
+
+  function sendMessage(text: string) {
+    if (!text.trim()) return;
+    const nextMessages: DisplayMessage[] = [
+      ...messages,
+      {id: nextMessageId(), role: 'user', content: text},
+    ];
+    setMessages(nextMessages);
+    setInput('');
+    void fetcher.submit(
+      {messages: nextMessages.map(({role, content}) => ({role, content}))},
+      {method: 'post', action: '/books-advisor', encType: 'application/json'},
+    );
+  }
+
+  const isLoading = fetcher.state !== 'idle';
+  const hasStarted = messages.length > 0;
+
+  return (
+    <section className="px-5 md:px-12 lg:px-16 pt-14 md:pt-20 pb-10 max-w-3xl mx-auto">
+      <div className="text-center mb-8">
+        <p className="text-accent font-semibold text-body tracking-wide mb-3">
+          Yashika&rsquo;s Bookshelf
+        </p>
+        <h1 className="text-ink mb-4">
+          Tell me what your child needs, and I&rsquo;ll find the right book
+        </h1>
+        <div className="flex items-center justify-center gap-3 text-left max-w-md mx-auto">
+          <div className="w-14 h-14 rounded-pill bg-tint-sand shrink-0 flex items-center justify-center text-ink-soft text-small font-semibold">
+            Y
+          </div>
+          <p className="text-ink-soft text-small leading-relaxed">
+            Curated by Yashika, a children&rsquo;s book author and parent who
+            reads these books with her own child.
+            <br />
+            <span className="font-semibold text-ink">
+              An AI assistant built on Yashika&rsquo;s picks and notes.
+            </span>
+          </p>
+        </div>
+      </div>
+
+      {!hasStarted ? (
+        <div className="flex flex-wrap justify-center gap-2 mb-6">
+          {USE_CASE_CHIPS.map((chip) => (
+            <button
+              key={chip}
+              type="button"
+              onClick={() => sendMessage(chip)}
+              className="h-11 px-4 rounded-pill border border-border bg-white text-small font-semibold text-ink hover:border-accent hover:text-accent transition-colors"
+            >
+              {chip}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      <div
+        className="space-y-4 mb-4"
+        role="log"
+        aria-live="polite"
+        aria-labelledby={headingId}
+      >
+        <h2 id={headingId} className="sr-only">
+          Chat with Yashika&rsquo;s Bookshelf
+        </h2>
+        {messages.map((m) => (
+          <div
+            key={m.id}
+            className={
+              m.role === 'user'
+                ? 'bg-accent text-white rounded-card px-4 py-3 ml-auto max-w-[80%] text-body'
+                : 'bg-white border border-border rounded-card px-4 py-3 mr-auto max-w-[90%] text-body text-ink'
+            }
+          >
+            {m.content}
+          </div>
+        ))}
+        {isLoading ? (
+          <div className="bg-white border border-border rounded-card px-4 py-3 mr-auto max-w-[90%] text-body text-ink-soft">
+            Thinking…
+          </div>
+        ) : null}
+        <div ref={endRef} />
+      </div>
+
+      {latestAnswer && latestAnswer.picks.length > 0 ? (
+        <AnswerCards picks={latestAnswer.picks} nextStep={latestAnswer.nextStep} />
+      ) : null}
+
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          sendMessage(input);
+        }}
+        className="flex items-center gap-2 mt-4"
+      >
+        <input
+          type="text"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          placeholder="E.g. a gift for my 5-year-old's birthday"
+          className="flex-1 h-11 px-4 rounded-pill border border-border bg-white text-body text-ink focus:outline-none focus:ring-2 focus:ring-accent"
+        />
+        <button
+          type="submit"
+          disabled={isLoading || !input.trim()}
+          className="h-11 px-5 rounded-pill bg-accent hover:bg-accent-hover active:bg-accent-active disabled:opacity-50 text-white font-semibold text-small transition-colors shrink-0"
+        >
+          Ask
+        </button>
+      </form>
+      <p className="text-micro text-ink-soft text-center mt-4">
+        {AMAZON_ASSOCIATE_DISCLOSURE}
+      </p>
+    </section>
+  );
+}
+
+function AnswerCards({picks, nextStep}: {picks: ResolvedPick[]; nextStep: string | null}) {
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        {picks.map((pick) => (
+          <BookCard key={pick.title} pick={pick} />
+        ))}
+      </div>
+      {nextStep ? (
+        <p className="text-small text-ink-soft bg-tint-sand rounded-card px-4 py-3">
+          {nextStep}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
+function BookCard({pick}: {pick: ResolvedPick}) {
+  return (
+    <div className="card p-4">
+      <p className="text-h3 text-ink mb-1">{pick.title}</p>
+      {pick.author ? (
+        <p className="text-micro text-ink-soft mb-2">{pick.author}</p>
+      ) : null}
+      {pick.ownBook ? (
+        <span className="inline-block bg-badge-status text-white text-micro font-semibold uppercase tracking-wide px-2 py-1 rounded-pill mb-2">
+          Yashika&rsquo;s own book
+        </span>
+      ) : null}
+      <p className="text-small text-ink mb-2">{pick.why}</p>
+      {pick.yashikaNote ? (
+        <p className="text-small text-ink-soft italic mb-2">
+          &ldquo;{pick.yashikaNote}&rdquo; — Yashika
+        </p>
+      ) : null}
+      <a
+        href={pick.url}
+        target={pick.isOwnSitePage ? undefined : '_blank'}
+        rel={pick.isOwnSitePage ? undefined : 'noopener noreferrer sponsored'}
+        className="inline-block bg-accent hover:bg-accent-hover text-white font-semibold text-small px-4 h-11 leading-[44px] rounded-pill transition-colors"
+      >
+        {pick.isOwnSitePage ? 'View book' : 'See on Amazon'}
+      </a>
+    </div>
+  );
+}
+
+/** Static per-use-case lists, pulled from the real enriched catalogue
+ * (highest-tier titles first, Yashika's picks first where set) — not a
+ * separate SEO route yet (the design doc's own plan has Yashika filling
+ * her picks/notes "over time"; a dedicated SEO page per use case is worth
+ * building once that curation is real, not before). The underlying
+ * catalogue filtering happens in this route's loader, not here — see
+ * that function's comment for why. */
+function YashikaShortlists({
+  shortlists,
+}: {
+  shortlists: Array<{useCase: string; books: ShortlistEntry[]}>;
+}) {
+  return (
+    <section className="px-5 md:px-12 lg:px-16 py-10 max-w-5xl mx-auto border-t border-border">
+      <h2 className="text-ink mb-6">Browse by what your child needs</h2>
+      <div className="space-y-8">
+        {shortlists.map(({useCase, books}) => (
+          <div key={useCase}>
+            <h3 className="text-ink mb-3">{useCase}</h3>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              {books.map((book) => (
+                <a
+                  key={book.title}
+                  href={book.url}
+                  target={book.isOwnSitePage ? undefined : '_blank'}
+                  rel={book.isOwnSitePage ? undefined : 'noopener noreferrer sponsored'}
+                  className="card p-3 block hover:scale-[1.02] transition-transform"
+                >
+                  <p className="text-small font-semibold text-ink line-clamp-2 min-h-[2.4em]">
+                    {book.title}
+                  </p>
+                  <p className="text-micro text-ink-soft mt-1">{book.ageGroup}</p>
+                </a>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function AboutYashika() {
+  return (
+    <section className="px-5 md:px-12 lg:px-16 py-10 max-w-3xl mx-auto border-t border-border">
+      <h2 className="text-ink mb-3">About Yashika &amp; Amar Granth</h2>
+      <p className="text-body text-ink-soft leading-relaxed">
+        Yashika&rsquo;s Bookshelf is curated by Yashika, a children&rsquo;s
+        book author and parent, for Amar Granth — publishers of illustrated
+        storybooks on Indian mythology and heritage for young readers.
+      </p>
+    </section>
+  );
+}
+
+function DisclosureFooter() {
+  return (
+    <section className="px-5 md:px-12 lg:px-16 py-8 max-w-3xl mx-auto border-t border-border">
+      <div className="space-y-2 text-micro text-ink-soft">
+        <p>{AMAZON_ASSOCIATE_DISCLOSURE}</p>
+        <p>
+          Some picks are Yashika&rsquo;s own AmarGranth books, clearly
+          labelled &ldquo;Yashika&rsquo;s own book&rdquo; wherever they
+          appear — this is a material connection: Amar Granth earns from
+          their sale too.
+        </p>
+        <p>
+          This chat is an AI assistant built on Yashika&rsquo;s curated
+          picks and notes — it is not Yashika typing live.
+        </p>
+        <p>
+          We only ask for your child&rsquo;s age and interests, never a
+          name, school or photo, and we don&rsquo;t store chats tied to a
+          child.
+        </p>
+      </div>
+    </section>
+  );
+}

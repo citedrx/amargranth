@@ -27,6 +27,11 @@ declare global {
   interface Env {
     PUBLIC_META_PIXEL_ID?: string;
     PUBLIC_GA4_MEASUREMENT_ID?: string;
+    // Server-side only secret for Yashika's Bookshelf (/books-advisor) —
+    // never prefixed PUBLIC_, never sent to the client. Set as a real
+    // environment variable (local .env for dev, Shopify Admin -> Hydrogen
+    // app -> Environments and variables for production), never hardcoded.
+    ANTHROPIC_API_KEY?: string;
   }
 }
 
