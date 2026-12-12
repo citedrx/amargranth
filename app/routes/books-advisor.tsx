@@ -233,6 +233,27 @@ export async function action({
 const AMAZON_ASSOCIATE_DISCLOSURE =
   'As an Amazon Associate, AmarGranth earns from qualifying purchases.';
 
+/**
+ * Fires once per chat session, the moment the visitor sends their first
+ * message (chip click or typed) — this is the "chat start" signal for ad
+ * optimization, called from sendMessage() below, not Hydrogen's built-in
+ * cart/product AnalyticsEvent system (there's no event type for this and
+ * the chat has nothing to do with the cart), so it talks to the pixels
+ * directly, the same window.fbq/gtag globals MetaPixel.tsx/
+ * GoogleAnalytics.tsx already declare and load site-wide from root.tsx.
+ * Meta: 'Contact' is the standard event (confirmed unused elsewhere in
+ * this codebase) whose own definition — "a contact between a customer
+ * and your business" — is a clean fit for starting a chat, and it's
+ * selectable directly as a campaign's optimization/conversion event in
+ * Ads Manager with no separate custom-conversion setup. GA4 has no
+ * standard event for a chat, so 'chat_start' is a plain custom event —
+ * mark it as a key event in GA4 if importing it into Google Ads.
+ */
+function trackChatStart() {
+  window.fbq?.('track', 'Contact');
+  window.gtag?.('event', 'chat_start');
+}
+
 export default function BooksAdvisor() {
   const {shortlists} = useLoaderData<typeof loader>();
   return (
@@ -277,6 +298,9 @@ function HeroAndChat() {
 
   function sendMessage(text: string) {
     if (!text.trim()) return;
+    if (messages.length === 0) {
+      trackChatStart();
+    }
     const nextMessages: DisplayMessage[] = [
       ...messages,
       {id: nextMessageId(), role: 'user', content: text},
