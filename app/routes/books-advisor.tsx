@@ -3,7 +3,14 @@ import {useFetcher, useLoaderData, data} from 'react-router';
 import type {Route} from './+types/books-advisor';
 import {canonicalLink, socialMetaTags} from '~/lib/seo';
 import {USE_CASE_CHIPS} from '~/lib/booksAdvisor';
-import {getBooks, SYSTEM_PROMPT, linkForBook} from '~/lib/booksAdvisor.server';
+import {
+  getBooks,
+  SYSTEM_PROMPT,
+  linkForBook,
+  amazonLink,
+  logSuggestedAddition,
+} from '~/lib/booksAdvisor.server';
+import type {BookRecord} from '~/lib/booksAdvisor';
 import yashikaPhoto from '~/assets/yashika-photo.jpeg';
 
 /**
@@ -85,7 +92,11 @@ function nextMessageId() {
   return `m${messageIdCounter}`;
 }
 /** Already resolved server-side (title match + real link) — the client
- * never needs the full BookRecord or any catalogue-dependent helper. */
+ * never needs the full BookRecord or any catalogue-dependent helper.
+ * `inCatalogue: false` means Yashika's curated catalogue had no good fit
+ * and the model recommended a real book from outside it instead — the app
+ * never returns zero picks rather than silently dropping those (see
+ * booksAdvisor.server.ts's logSuggestedAddition for why). */
 type ResolvedPick = {
   title: string;
   author: string | null;
@@ -94,6 +105,7 @@ type ResolvedPick = {
   why: string;
   url: string;
   isOwnSitePage: boolean;
+  inCatalogue: boolean;
 };
 type ChatActionResponse = {
   message: string;
@@ -176,7 +188,7 @@ export async function action({
 
   let parsed: {
     message: string;
-    picks: Array<{title: string; why: string}>;
+    picks: Array<{title: string; author: string | null; why: string; inCatalogue: boolean}>;
     nextStep: string | null;
     needsMoreInfo: boolean;
   };
@@ -198,29 +210,81 @@ export async function action({
     };
   }
 
-  // Defense in depth beyond the prompt's own instruction: never let a
-  // hallucinated title reach the customer. Only titles that exactly match
-  // a real catalogue row are kept.
+  function catalogueToPick(book: BookRecord, why: string): ResolvedPick {
+    const {url, isOwnSitePage} = linkForBook(book);
+    return {
+      title: book.title,
+      author: book.author,
+      ownBook: book.ownBook,
+      yashikaNote: book.yashikaNote,
+      why,
+      url,
+      isOwnSitePage,
+      inCatalogue: true,
+    };
+  }
+
+  // Defense in depth beyond the prompt's own instruction, but no longer a
+  // drop filter: a title that exactly matches a real catalogue row is
+  // always trusted as a catalogue pick, whatever the model itself claimed
+  // for "inCatalogue" — but a title that doesn't match is no longer
+  // thrown away. ASM asked for the advisor to never come back with "no
+  // good recommendation": when the catalogue has no fit, the model is
+  // asked to recommend a real book from outside it instead, and this is
+  // where that gets surfaced rather than silently dropped. Every such
+  // pick gets logged (logSuggestedAddition) so Yashika/ASM can see which
+  // outside titles keep coming up and add the real ones to the catalogue.
   const byTitle = new Map(allBooks.map((b) => [b.title, b]));
+  const lastUserMessage = messages[messages.length - 1]?.content;
   const picks: ResolvedPick[] = parsed.picks
     .map((p) => {
       const book = byTitle.get(p.title);
-      if (!book) {
-        console.warn('Model returned a title not in the catalogue:', p.title);
+      if (book) {
+        return catalogueToPick(book, p.why);
+      }
+
+      const title = p.title?.trim();
+      if (!title || title.length > 150) {
+        console.warn('Model returned an unusable pick, dropping it:', p);
         return null;
       }
-      const {url, isOwnSitePage} = linkForBook(book);
+      logSuggestedAddition(title, p.author, lastUserMessage);
       return {
-        title: book.title,
-        author: book.author,
-        ownBook: book.ownBook,
-        yashikaNote: book.yashikaNote,
+        title,
+        author: p.author ?? null,
+        ownBook: false,
+        yashikaNote: null,
         why: p.why,
-        url,
-        isOwnSitePage,
-      };
+        url: amazonLink({asin: null, title, author: p.author ?? null}),
+        isOwnSitePage: false,
+        inCatalogue: false,
+      } satisfies ResolvedPick;
     })
     .filter((p): p is ResolvedPick => p !== null);
+
+  // Last-resort backstop: if the model said it was ready to answer
+  // (needsMoreInfo: false) but every pick above still ended up unusable,
+  // this is the one place a visitor could see a flat "no recommendations"
+  // dead end — which is exactly what ASM asked this page to never show.
+  // Fall back to a couple of broadly-safe real catalogue titles rather
+  // than an empty answer.
+  if (picks.length === 0 && !parsed.needsMoreInfo) {
+    console.error(
+      'Books advisor produced zero usable picks despite needsMoreInfo=false — using safe catalogue defaults.',
+    );
+    const tierRank = (t: string | null) => (t === 'High' ? 0 : t === 'Own title' ? 1 : 2);
+    const fallbackBooks = [...allBooks]
+      .sort((a, b) => {
+        if (a.yashikaPick !== b.yashikaPick) return a.yashikaPick ? -1 : 1;
+        return tierRank(a.conversionTier) - tierRank(b.conversionTier);
+      })
+      .slice(0, 2);
+    picks.push(
+      ...fallbackBooks.map((book) =>
+        catalogueToPick(book, "One of Yashika's broadly-loved picks while we sort out a closer match."),
+      ),
+    );
+  }
 
   return {
     message: parsed.message,
@@ -456,6 +520,10 @@ function BookCard({pick}: {pick: ResolvedPick}) {
         <span className="inline-block bg-badge-status text-white text-micro font-semibold uppercase tracking-wide px-2 py-1 rounded-pill mb-2">
           Yashika&rsquo;s own book
         </span>
+      ) : !pick.inCatalogue ? (
+        <p className="text-micro text-ink-soft mb-2">
+          Not yet one of Yashika&rsquo;s hand-picked titles — found by the Books Expert
+        </p>
       ) : null}
       <p className="text-small text-ink mb-2">{pick.why}</p>
       {pick.yashikaNote ? (

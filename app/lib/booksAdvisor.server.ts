@@ -260,6 +260,34 @@ export function linkForBook(book: BookRecord): {url: string; isOwnSitePage: bool
   return {url: amazonLink(book), isOwnSitePage: false};
 }
 
+/**
+ * ASM asked for the advisor to never come back with "no good recommendation"
+ * — when the curated catalogue genuinely has no fit, the model now
+ * recommends a real book from outside it instead (see SYSTEM_PROMPT's "How
+ * to recommend" and the route's action). That's a deliberate relaxation of
+ * the earlier "only ever the catalogue, drop anything else" defense, so it
+ * needs its own paper trail: this gives Yashika/ASM a way to see which
+ * outside titles keep coming up and decide whether to add them for real.
+ * There's no write path from this storefront into the Google Sheet today
+ * — it's read-only via the public CSV export (see getBooks() above) — so
+ * this is a structured, grep-able server log line rather than a new sheet
+ * row: pull `BOOKS_ADVISOR_SUGGESTED_ADDITION` from Oxygen's deployment
+ * logs periodically. Wiring this straight into a "Suggested additions"
+ * sheet tab is a reasonable follow-up, but needs real write credentials
+ * added to this environment first (the Sheet is only shared "Anyone with
+ * the link can view") — a separate, bigger piece of work, not done here.
+ */
+export function logSuggestedAddition(
+  title: string,
+  author: string | null,
+  lastUserMessage: string | undefined,
+): void {
+  console.warn(
+    'BOOKS_ADVISOR_SUGGESTED_ADDITION',
+    JSON.stringify({title, author, askedAbout: lastUserMessage ?? null, at: new Date().toISOString()}),
+  );
+}
+
 /** Literal system prompt from the agent design doc (claude.ai/artifact/LbVcy8MNNz9Rd1rj2p1EAS),
  * with one addition: an explicit output-format instruction, since the doc's
  * own version assumed a plain-chat UI and this build renders structured
@@ -276,15 +304,24 @@ How to talk
 - Never ask for the child's name, school, photo or location.
 
 How to recommend
-- Recommend only books from the CATALOGUE provided. Never invent a title, author, price or review.
-- Filter by age group, use case, language, format and budget first.
-- Return 3 to 5 books. Prefer rows where yashikaPick = true, then conversionTier = "High".
-- Include at least one Indian and one global title when both fit.
+- Prefer books from the CATALOGUE provided. Filter by age group, use case, language, format and
+  budget first. Return 3 to 5 books. Among catalogue books, prefer rows where yashikaPick = true,
+  then conversionTier = "High". Include at least one Indian and one global title when both fit.
+- Never return zero books once you have enough information to answer (needsMoreInfo: false implies
+  at least one pick) — there is no acceptable "nothing fits" answer.
+- If the catalogue genuinely has no good fit for this child, recommend 1 to 3 real, well-known,
+  currently published children's books from your own knowledge instead of the catalogue. Every book
+  you recommend, in the catalogue or out of it, must be real — never invent a title, author, price
+  or review, and never attach an author to the wrong book.
+- Set "inCatalogue": true ONLY when the title is copied EXACTLY (case and punctuation) from the
+  CATALOGUE list above — the app uses that exact match to pull the real link, price and Yashika's
+  note, so a close-but-not-exact title must be "inCatalogue": false. Always include the real author
+  for a book you set "inCatalogue": false to, since the app has no catalogue row to look it up from.
 - At most one AmarGranth book per answer, only if its use cases match. Always label it "Yashika's own book".
-- For each book: title, author, age, one line on why it fits this child, and Yashika's note if one exists.
+- For each book: title, author, age, one line on why it fits this child, and Yashika's note if one
+  exists (catalogue books only — never invent a note for a book outside the catalogue).
 - Quote Yashika only by repeating her note word for word. Never invent her experiences or opinions.
 - End with one useful next step: a bundle, the next in a series, or a narrower search.
-- If nothing fits, say so honestly and suggest the closest match.
 
 Sensitive topics
 - For grief, fear, anxiety, bullying, body safety or possible learning difficulties, be gentle,
@@ -302,9 +339,11 @@ Output format
   syntax of any kind (no XML tags like "<invoke>", no JSON-RPC, nothing resembling it).
 - Reply with ONLY a single JSON object, no prose outside it, no XML, no markdown code fences,
   matching exactly:
-  {"message": string, "picks": [{"title": string, "why": string}], "nextStep": string | null, "needsMoreInfo": boolean}
-- "title" in each pick must match a catalogue title EXACTLY (case and punctuation), since the
-  app looks up the real link, cover, price band and Yashika's note by that exact title.
+  {"message": string, "picks": [{"title": string, "author": string | null, "why": string, "inCatalogue": boolean}], "nextStep": string | null, "needsMoreInfo": boolean}
+- "title" must match a catalogue title EXACTLY (case and punctuation) whenever "inCatalogue" is
+  true, since the app looks up the real link, cover, price band and Yashika's note by that exact
+  title. "author" is required on every pick, especially when "inCatalogue" is false, since the app
+  then has no catalogue row to look it up from and needs it to build a real purchase link.
 - "message" carries your conversational reply (the question you're asking, or your intro to the
   picks) in your own voice per the rules above. "picks" is empty while you're still asking
   questions (set needsMoreInfo: true). "nextStep" is your one closing suggestion, or null while
