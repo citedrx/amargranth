@@ -1,4 +1,4 @@
-import {Await} from 'react-router';
+import {Await, useLocation} from 'react-router';
 import {Suspense} from 'react';
 import type {
   CartApiQueryFragment,
@@ -37,6 +37,14 @@ export function PageLayout({
   promoActive,
   promoDaysLeft,
 }: PageLayoutProps) {
+  // Yashika's Bookshelf (ASM's explicit request): the sitewide sale bar
+  // competes with the chat for attention right at the top of a page that's
+  // meant to feel like Yashika's own recommendation tool, not a storefront
+  // promo — so it's suppressed there specifically, while the rest of the
+  // site (including the Header in the same sticky wrapper) is unaffected.
+  const {pathname} = useLocation();
+  const hideAnnouncementBar = pathname.startsWith('/books-advisor');
+
   return (
     <Aside.Provider>
       <CartAside cart={cart} />
@@ -47,7 +55,7 @@ export function PageLayout({
             together as a single unit — Header itself is no longer sticky on
             its own (see Header.tsx). */}
         <div className="sticky top-0 z-20">
-          {promoActive && promoLabel && promoEndDate ? (
+          {promoActive && promoLabel && promoEndDate && !hideAnnouncementBar ? (
             <AnnouncementBar
               label={promoLabel}
               endDate={promoEndDate}
