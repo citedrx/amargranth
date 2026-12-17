@@ -85,7 +85,16 @@ export const meta: Route.MetaFunction = () => {
 };
 
 type ChatMessage = {role: 'user' | 'assistant'; content: string};
-type DisplayMessage = ChatMessage & {id: string};
+/**
+ * `displayText` is what renders in the chat bubble. `apiContent` is what gets
+ * sent back to the model as this turn's conversation history on the next
+ * message — for a user turn they're the same text, but for an assistant turn
+ * `apiContent` is the raw JSON reply (see ChatActionResponse.rawReply), never
+ * the human-readable `displayText`. Conflating the two was the real cause of
+ * the chat reliably breaking its own JSON output format on the second
+ * message — see rawReply's comment for the full explanation.
+ */
+type DisplayMessage = {id: string; role: 'user' | 'assistant'; displayText: string; apiContent: string};
 let messageIdCounter = 0;
 function nextMessageId() {
   messageIdCounter += 1;
@@ -107,11 +116,31 @@ type ResolvedPick = {
   isOwnSitePage: boolean;
   inCatalogue: boolean;
 };
+/** The exact 4 fields the model itself produces per pick (no server-added
+ * url/ownBook/yashikaNote) — see rawReply below for why this shape, not
+ * ResolvedPick, is what gets replayed back to the model as history. */
+type ModelPick = {title: string; author: string | null; why: string; inCatalogue: boolean};
 type ChatActionResponse = {
   message: string;
   picks: ResolvedPick[];
   nextStep: string | null;
   needsMoreInfo: boolean;
+  /**
+   * The exact JSON this turn's assistant reply amounts to, in the schema the
+   * model itself was told to produce. The client stores THIS (not the
+   * human-readable `message`) as this turn's conversation-history content to
+   * send back on the next message. Real bug this fixes: the model is
+   * instructed to reply with strict JSON only, but earlier builds stored just
+   * `message` (the plain-English chat text) as the assistant's history entry
+   * — so on the next turn, the model would see its own prior turn rendered as
+   * plain prose, reasonably infer that's the expected format, and drop the
+   * JSON contract itself (reproducibly breaking the SECOND message of every
+   * chat, not the first — confirmed from a real transcript). Reconstructed
+   * server-side from the final answer (not the model's raw completion text)
+   * so it stays valid even on the error-fallback and safe-defaults paths
+   * below, where the model's own text was invalid or empty.
+   */
+  rawReply: string;
 };
 type ChatActionError = {error: string};
 
@@ -202,11 +231,18 @@ export async function action({
     // instead, same principle as root.tsx's ErrorBoundary not leaking raw
     // internal error text.
     console.error('Model did not return valid JSON:', text);
+    const fallbackMessage = "Sorry, I had trouble putting together an answer. Could you try asking again?";
     return {
-      message: "Sorry, I had trouble putting together an answer. Could you try asking again?",
+      message: fallbackMessage,
       picks: [],
       nextStep: null,
       needsMoreInfo: true,
+      rawReply: JSON.stringify({
+        message: fallbackMessage,
+        picks: [] as ModelPick[],
+        nextStep: null,
+        needsMoreInfo: true,
+      }),
     };
   }
 
@@ -286,11 +322,23 @@ export async function action({
     );
   }
 
+  const modelPicks: ModelPick[] = picks.map((p) => ({
+    title: p.title,
+    author: p.author,
+    why: p.why,
+    inCatalogue: p.inCatalogue,
+  }));
   return {
     message: parsed.message,
     picks,
     nextStep: parsed.nextStep,
     needsMoreInfo: parsed.needsMoreInfo,
+    rawReply: JSON.stringify({
+      message: parsed.message,
+      picks: modelPicks,
+      nextStep: parsed.nextStep,
+      needsMoreInfo: parsed.needsMoreInfo,
+    }),
   };
 }
 
@@ -346,12 +394,24 @@ function HeroAndChat() {
     if (!fetcher.data) return;
     if ('error' in fetcher.data) {
       const errorMessage = fetcher.data.error;
-      setMessages((prev) => [...prev, {id: nextMessageId(), role: 'assistant', content: errorMessage}]);
+      const apiContent = JSON.stringify({
+        message: errorMessage,
+        picks: [],
+        nextStep: null,
+        needsMoreInfo: true,
+      });
+      setMessages((prev) => [
+        ...prev,
+        {id: nextMessageId(), role: 'assistant', displayText: errorMessage, apiContent},
+      ]);
       return;
     }
     const response = fetcher.data;
     setLatestAnswer(response);
-    setMessages((prev) => [...prev, {id: nextMessageId(), role: 'assistant', content: response.message}]);
+    setMessages((prev) => [
+      ...prev,
+      {id: nextMessageId(), role: 'assistant', displayText: response.message, apiContent: response.rawReply},
+    ]);
   }, [fetcher.data]);
 
   function resetChat() {
@@ -367,12 +427,12 @@ function HeroAndChat() {
     }
     const nextMessages: DisplayMessage[] = [
       ...messages,
-      {id: nextMessageId(), role: 'user', content: text},
+      {id: nextMessageId(), role: 'user', displayText: text, apiContent: text},
     ];
     setMessages(nextMessages);
     setInput('');
     void fetcher.submit(
-      {messages: nextMessages.map(({role, content}) => ({role, content}))},
+      {messages: nextMessages.map(({role, apiContent}) => ({role, content: apiContent}))},
       {method: 'post', action: '/books-advisor', encType: 'application/json'},
     );
   }
@@ -451,7 +511,7 @@ function HeroAndChat() {
                 : 'bg-white border border-border rounded-card px-4 py-3 mr-auto max-w-[90%] text-body text-ink'
             }
           >
-            {m.content}
+            {m.displayText}
           </div>
         ))}
         {isLoading ? (
