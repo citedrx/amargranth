@@ -10,6 +10,7 @@ import {
   amazonLink,
   logSuggestedAddition,
 } from '~/lib/booksAdvisor.server';
+import {logAdvisorEvent, validChatId} from '~/lib/booksAdvisorLog.server';
 import type {BookRecord} from '~/lib/booksAdvisor';
 import yashikaPhoto from '~/assets/yashika-photo.jpeg';
 
@@ -66,10 +67,10 @@ export async function loader(): Promise<{
  * chips, answer cards, Yashika's shortlists, About, disclosures.
  *
  * Children's privacy (doc's explicit rule): the agent asks only age and
- * interests, never name/school/photo, and chats are never persisted —
- * conversation state lives in client React state only, for this page
- * load, and nothing is written server-side beyond the stateless call to
- * the LLM itself.
+ * interests, never name/school/photo. Since Dec 2026, at ASM's request,
+ * each turn and its picks are saved for the funnel tracker (see
+ * booksAdvisorLog.server.ts), with emails and phone numbers removed, and
+ * the page says so beside the chat box.
  */
 
 export const meta: Route.MetaFunction = () => {
@@ -127,13 +128,38 @@ export async function action({
     );
   }
 
-  const body = (await request.json()) as {messages: ChatMessage[]};
+  const body = (await request.json()) as {
+    messages: ChatMessage[];
+    chatId?: string;
+    source?: string;
+  };
   const messages = body.messages ?? [];
   if (messages.length === 0) {
     return data({error: 'No message provided.'} satisfies ChatActionError, {
       status: 400,
     });
   }
+
+  const chatId = validChatId(body.chatId);
+  const saveTurn = (reply: string, shown: ResolvedPick[]) => {
+    if (!chatId) return;
+    context.waitUntil?.(
+      logAdvisorEvent(context.env, {
+        kind: 'turn',
+        chatId,
+        turn: messages.filter((m) => m.role === 'user').length,
+        source: String(body.source ?? '').slice(0, 100),
+        message: messages[messages.length - 1]?.content ?? '',
+        reply,
+        picks: shown.map(({title, author, ownBook, inCatalogue}) => ({
+          title,
+          author,
+          ownBook,
+          inCatalogue,
+        })),
+      }),
+    );
+  };
 
   const allBooks = await getBooks();
 
@@ -175,6 +201,7 @@ export async function action({
   if (!anthropicResponse.ok) {
     const errText = await anthropicResponse.text();
     console.error('Anthropic API error:', anthropicResponse.status, errText);
+    saveTurn('[error: no answer]', []);
     return data(
       {error: "Something went wrong finding picks for you. Please try again."} satisfies ChatActionError,
       {status: 502},
@@ -202,6 +229,7 @@ export async function action({
     // instead, same principle as root.tsx's ErrorBoundary not leaking raw
     // internal error text.
     console.error('Model did not return valid JSON:', text);
+    saveTurn('[error: unreadable answer]', []);
     return {
       message: "Sorry, I had trouble putting together an answer. Could you try asking again?",
       picks: [],
@@ -286,6 +314,7 @@ export async function action({
     );
   }
 
+  saveTurn(parsed.message, picks);
   return {
     message: parsed.message,
     picks,
@@ -318,6 +347,38 @@ function trackChatStart() {
   window.gtag?.('event', 'chat_start');
 }
 
+/** Where the visit came from: the campaign tags, else the referring site. */
+function visitSource(): string {
+  const params = new URLSearchParams(window.location.search);
+  const tags = [params.get('utm_source'), params.get('utm_medium')].filter(Boolean);
+  if (tags.length > 0) return tags.join(' / ');
+  try {
+    return document.referrer ? new URL(document.referrer).hostname : 'direct';
+  } catch {
+    return 'direct';
+  }
+}
+
+/** A beacon, so the request survives the page being left for the book. */
+function trackBookClick(click: {
+  title: string;
+  isOwnSitePage: boolean;
+  place: 'chat' | 'shortlist';
+  chatId?: string | null;
+}) {
+  const body = JSON.stringify({
+    title: click.title,
+    destination: click.isOwnSitePage ? 'own_site' : 'amazon',
+    place: click.place,
+    chatId: click.chatId ?? null,
+  });
+  navigator.sendBeacon?.(
+    '/api/books-advisor-click',
+    new Blob([body], {type: 'application/json'}),
+  );
+  window.gtag?.('event', 'advisor_book_click', {place: click.place});
+}
+
 export default function BooksAdvisor() {
   const {shortlists} = useLoaderData<typeof loader>();
   return (
@@ -335,6 +396,7 @@ function HeroAndChat() {
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [input, setInput] = useState('');
   const [latestAnswer, setLatestAnswer] = useState<ChatActionResponse | null>(null);
+  const chatIdRef = useRef<string | null>(null);
   const headingId = useId();
   const endRef = useRef<HTMLDivElement>(null);
 
@@ -351,6 +413,7 @@ function HeroAndChat() {
     }
     const response = fetcher.data;
     setLatestAnswer(response);
+    if (response.picks.length > 0) window.gtag?.('event', 'advisor_picks_shown');
     setMessages((prev) => [...prev, {id: nextMessageId(), role: 'assistant', content: response.message}]);
   }, [fetcher.data]);
 
@@ -364,6 +427,7 @@ function HeroAndChat() {
     if (!text.trim()) return;
     if (messages.length === 0) {
       trackChatStart();
+      chatIdRef.current = crypto.randomUUID();
     }
     const nextMessages: DisplayMessage[] = [
       ...messages,
@@ -372,7 +436,11 @@ function HeroAndChat() {
     setMessages(nextMessages);
     setInput('');
     void fetcher.submit(
-      {messages: nextMessages.map(({role, content}) => ({role, content}))},
+      {
+        messages: nextMessages.map(({role, content}) => ({role, content})),
+        chatId: chatIdRef.current,
+        source: visitSource(),
+      },
       {method: 'post', action: '/books-advisor', encType: 'application/json'},
     );
   }
@@ -463,7 +531,11 @@ function HeroAndChat() {
       </div>
 
       {latestAnswer && latestAnswer.picks.length > 0 ? (
-        <AnswerCards picks={latestAnswer.picks} nextStep={latestAnswer.nextStep} />
+        <AnswerCards
+          picks={latestAnswer.picks}
+          nextStep={latestAnswer.nextStep}
+          chatId={chatIdRef.current}
+        />
       ) : null}
 
       <form
@@ -488,16 +560,28 @@ function HeroAndChat() {
           Ask
         </button>
       </form>
+      <p className="text-micro text-ink-soft text-center mt-3">
+        You&rsquo;re chatting with an AI assistant. We save chats to improve our
+        picks, so please leave out names, schools and contact details.
+      </p>
     </section>
   );
 }
 
-function AnswerCards({picks, nextStep}: {picks: ResolvedPick[]; nextStep: string | null}) {
+function AnswerCards({
+  picks,
+  nextStep,
+  chatId,
+}: {
+  picks: ResolvedPick[];
+  nextStep: string | null;
+  chatId: string | null;
+}) {
   return (
     <div className="space-y-3">
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
         {picks.map((pick) => (
-          <BookCard key={pick.title} pick={pick} />
+          <BookCard key={pick.title} pick={pick} chatId={chatId} />
         ))}
       </div>
       {nextStep ? (
@@ -509,7 +593,7 @@ function AnswerCards({picks, nextStep}: {picks: ResolvedPick[]; nextStep: string
   );
 }
 
-function BookCard({pick}: {pick: ResolvedPick}) {
+function BookCard({pick, chatId}: {pick: ResolvedPick; chatId: string | null}) {
   return (
     <div className="card p-4">
       <p className="text-h3 text-ink mb-1">{pick.title}</p>
@@ -533,6 +617,7 @@ function BookCard({pick}: {pick: ResolvedPick}) {
       ) : null}
       <a
         href={pick.url}
+        onClick={() => trackBookClick({...pick, place: 'chat', chatId})}
         target={pick.isOwnSitePage ? undefined : '_blank'}
         rel={pick.isOwnSitePage ? undefined : 'noopener noreferrer sponsored'}
         className="inline-block bg-accent hover:bg-accent-hover text-white font-semibold text-small px-4 h-11 leading-[44px] rounded-pill transition-colors"
@@ -567,6 +652,7 @@ function YashikaShortlists({
                 <a
                   key={book.title}
                   href={book.url}
+                  onClick={() => trackBookClick({...book, place: 'shortlist'})}
                   target={book.isOwnSitePage ? undefined : '_blank'}
                   rel={book.isOwnSitePage ? undefined : 'noopener noreferrer sponsored'}
                   className="card p-3 block hover:scale-[1.02] transition-transform"

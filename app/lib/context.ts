@@ -32,6 +32,10 @@ declare global {
     // environment variable (local .env for dev, Shopify Admin -> Hydrogen
     // app -> Environments and variables for production), never hardcoded.
     ANTHROPIC_API_KEY?: string;
+    // App credentials for saving book advisor chats and clicks
+    // (booksAdvisorLog.server.ts). Server-side only; unset means no saving.
+    BOOK_ADVISOR_LOG_CLIENT_ID?: string;
+    BOOK_ADVISOR_LOG_CLIENT_SECRET?: string;
   }
 }
 
