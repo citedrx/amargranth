@@ -366,6 +366,50 @@ function trackChatStart() {
   window.gtag?.('event', 'chat_start');
 }
 
+/**
+ * Fires once per chat session, the first time a visitor sends a SECOND
+ * message — distinguishes someone who asked one thing and left from
+ * someone actually having a conversation. No Meta standard event fits an
+ * "engaged" milestone without straining its definition, so this is a
+ * custom event on both pixels (Meta's `trackCustom` is the documented way
+ * to log a non-standard event — still visible in Events Manager, and
+ * promotable to a custom conversion there if ad volume ever justifies
+ * optimizing for it directly).
+ */
+function trackEngaged() {
+  window.fbq?.('trackCustom', 'ChatEngaged');
+  window.gtag?.('event', 'chat_engaged');
+}
+
+/**
+ * Fires once per chat session, the first time the assistant's answer
+ * actually includes book picks (as opposed to a clarifying question with
+ * none yet) — the "got picks shown" funnel stage.
+ */
+function trackPicksShown() {
+  window.fbq?.('trackCustom', 'ChatPicksShown');
+  window.gtag?.('event', 'chat_picks_shown');
+}
+
+/**
+ * Fires every time a visitor clicks through from a book card — on Amazon
+ * link outs and on-site PDP links alike. Deliberately not deduped per
+ * session (unlike the other three funnel events): each click is its own
+ * real, countable interaction, not a one-time milestone.
+ */
+function trackBookClick(pick: ResolvedPick) {
+  window.fbq?.('trackCustom', 'ChatBookClick', {
+    content_name: pick.title,
+    in_catalogue: pick.inCatalogue,
+    destination: pick.isOwnSitePage ? 'own_site' : 'amazon',
+  });
+  window.gtag?.('event', 'chat_book_click', {
+    book_title: pick.title,
+    in_catalogue: pick.inCatalogue,
+    destination: pick.isOwnSitePage ? 'own_site' : 'amazon',
+  });
+}
+
 export default function BooksAdvisor() {
   const {shortlists} = useLoaderData<typeof loader>();
   return (
@@ -385,6 +429,8 @@ function HeroAndChat() {
   const [latestAnswer, setLatestAnswer] = useState<ChatActionResponse | null>(null);
   const headingId = useId();
   const endRef = useRef<HTMLDivElement>(null);
+  const hasTrackedEngagedRef = useRef(false);
+  const hasTrackedPicksShownRef = useRef(false);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({behavior: 'smooth'});
@@ -408,6 +454,10 @@ function HeroAndChat() {
     }
     const response = fetcher.data;
     setLatestAnswer(response);
+    if (response.picks.length > 0 && !hasTrackedPicksShownRef.current) {
+      hasTrackedPicksShownRef.current = true;
+      trackPicksShown();
+    }
     setMessages((prev) => [
       ...prev,
       {id: nextMessageId(), role: 'assistant', displayText: response.message, apiContent: response.rawReply},
@@ -422,8 +472,12 @@ function HeroAndChat() {
 
   function sendMessage(text: string) {
     if (!text.trim()) return;
-    if (messages.length === 0) {
+    const userMessageCount = messages.filter((m) => m.role === 'user').length;
+    if (userMessageCount === 0) {
       trackChatStart();
+    } else if (userMessageCount === 1 && !hasTrackedEngagedRef.current) {
+      hasTrackedEngagedRef.current = true;
+      trackEngaged();
     }
     const nextMessages: DisplayMessage[] = [
       ...messages,
@@ -595,6 +649,7 @@ function BookCard({pick}: {pick: ResolvedPick}) {
         href={pick.url}
         target={pick.isOwnSitePage ? undefined : '_blank'}
         rel={pick.isOwnSitePage ? undefined : 'noopener noreferrer sponsored'}
+        onClick={() => trackBookClick(pick)}
         className="inline-block bg-accent hover:bg-accent-hover text-white font-semibold text-small px-4 h-11 leading-[44px] rounded-pill transition-colors"
       >
         {pick.isOwnSitePage ? 'View book' : 'See on Amazon'}
